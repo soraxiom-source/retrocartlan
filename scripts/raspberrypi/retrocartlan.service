@@ -1,0 +1,21 @@
+[Unit]
+Description=RetroCart LAN cartridge server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=retrocartlan
+Group=retrocartlan
+Environment=RCLAN_DATA=/var/lib/retrocartlan
+Environment=RCLAN_TMP=/run/retrocartlan
+WorkingDirectory=/opt/retrocartlan
+ExecStart=/opt/retrocartlan/.venv/bin/python -m server
+Restart=on-failure
+RestartSec=5
+# Pi Zero 2 W (RAM 512MB) 向け: 使いすぎたら止める
+MemoryMax=300M
+# 一時 ROM は RAM 上のフォルダに置く
+RuntimeDirectory=retrocartlan
+
+[Install]
+WantedBy=multi-user.target

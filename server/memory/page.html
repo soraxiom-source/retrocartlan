@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>メモリビューア</title>
+<style>
+:root{--bg:#f6f6f4;--card:#fff;--fg:#1d1d1f;--muted:#6e6e73;--line:#ddd;--accent:#2f6fde;--warn:#c0392b;--ok:#1e8e3e;--shiny:#d4a017}
+@media (prefers-color-scheme:dark){:root{--bg:#161618;--card:#222226;--fg:#ececec;--muted:#9a9aa0;--line:#3a3a40;--accent:#6d9cf0;--warn:#ff6b5b;--ok:#4cc36b}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font-family:-apple-system,"Hiragino Sans",sans-serif;font-size:14px}
+header{padding:12px 16px;border-bottom:1px solid var(--line);display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+header h1{font-size:17px;margin:0}
+main{padding:16px;max-width:1200px;margin:0 auto}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;margin-bottom:12px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+input,select,button{font:inherit;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--fg)}
+button{background:var(--accent);color:#fff;border:none;cursor:pointer}
+button.sub{background:transparent;color:var(--accent);border:1px solid var(--accent)}
+.muted{color:var(--muted)}.err{color:var(--warn)}.ok{color:var(--ok)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px}
+.mon h3{margin:0 0 4px;font-size:15px}.mon .shiny{color:var(--shiny)}
+table{border-collapse:collapse;width:100%}td,th{padding:2px 4px;text-align:right;font-variant-numeric:tabular-nums}
+th{color:var(--muted);font-weight:normal;text-align:left}
+td.e{cursor:pointer;text-decoration:underline dotted}
+.hex{font-family:ui-monospace,Menlo,monospace;font-size:12px;white-space:pre;overflow-x:auto}
+.pill{display:inline-block;padding:1px 8px;border-radius:99px;border:1px solid var(--line);font-size:12px}
+h2{font-size:15px;margin:4px 0 10px}
+</style>
+</head>
+<body>
+<header>
+  <h1>メモリビューア</h1>
+  <span id="conn" class="pill">未接続</span>
+  <span id="gamename" class="muted"></span>
+  <span id="wr" class="pill"></span>
+</header>
+<main>
+  <section id="pairbox" class="card" hidden>
+    <h2>ペアリング</h2>
+    <p class="muted">サーバーの画面 (http://localhost:39380/) に出ている 6 桁の番号を入れてください。</p>
+    <div class="row"><input id="pin" inputmode="numeric" maxlength="6" placeholder="000000"><button id="pairbtn">ペアリング</button><span id="pairerr" class="err"></span></div>
+  </section>
+
+  <section class="card">
+    <h2>つなぎ先</h2>
+    <div class="row">
+      <select id="adapter">
+        <option value="rclmem">mGBA (Lua スクリプト) / RetroCart LAN</option>
+        <option value="sysbotbase">Switch (sys-botbase)</option>
+      </select>
+      <input id="host" placeholder="127.0.0.1" size="14">
+      <input id="port" placeholder="39390" size="6">
+      <button id="connbtn">接続</button>
+      <button id="discbtn" class="sub">切断</button>
+      <span id="connerr" class="err"></span>
+    </div>
+  </section>
+
+  <section id="playerbox" class="card" hidden>
+    <h2>プレイヤー</h2>
+    <div id="player"></div>
+  </section>
+
+  <section class="card">
+    <h2>手持ち</h2>
+    <div id="party" class="grid"><span class="muted">まだデータがありません</span></div>
+  </section>
+
+  <section class="card">
+    <h2>戦闘の相手 <span class="muted" style="font-size:12px">(戦闘が終わっても最後の相手が残ります)</span></h2>
+    <div id="enemy" class="grid"><span class="muted">まだデータがありません</span></div>
+  </section>
+
+  <section class="card">
+    <h2>生のメモリ</h2>
+    <div class="row">
+      <input id="raddr" placeholder="02000000" size="10">
+      <input id="rlen" value="256" size="6">
+      <button id="rbtn" class="sub">読む</button>
+      <label class="muted"><input type="checkbox" id="rauto"> 自動で更新</label>
+      <span id="rerr" class="err"></span>
+    </div>
+    <div id="hex" class="hex"></div>
+  </section>
+  <p class="muted" id="addrs"></p>
+</main>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} },
+  del(k) { try { localStorage.removeItem(k); } catch (e) {} },
+};
+let token = store.get("rclan_token");
+let status = null;
+let snap = null;
+let ws = null;
+
+async function api(method, path, body) {
+  const r = await fetch(path, {
+    method, headers: { "Content-Type": "application/json", "X-RCLAN-Token": token || "" },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const j = await r.json().catch(() => ({}));
+  if (r.status === 401) { needPair(); throw new Error("ペアリングしてください"); }
+  if (!r.ok) throw new Error(j.message || ("エラー " + r.status));
+  return j;
+}
+
+function needPair() { store.del("rclan_token"); token = null; $("pairbox").hidden = false; }
+
+$("pairbtn").onclick = async () => {
+  $("pairerr").textContent = "";
+  const r = await fetch("/api/v1/pair", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ pin: $("pin").value.trim(), name: "メモリビューア" }) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { $("pairerr").textContent = j.message || "番号が違います"; return; }
+  token = j.token; store.set("rclan_token", token); $("pairbox").hidden = true; start();
+};
+
+$("adapter").onchange = () => {
+  const sw = $("adapter").value === "sysbotbase";
+  $("host").placeholder = sw ? "Switch の IP" : "127.0.0.1";
+  $("port").placeholder = sw ? "6000" : "39390";
+};
+
+$("connbtn").onclick = async () => {
+  $("connerr").textContent = "";
+  const body = { adapter: $("adapter").value, host: $("host").value.trim() || $("host").placeholder };
+  if ($("port").value.trim()) body.port = Number($("port").value.trim());
+  store.set("rclan_mem_conn", JSON.stringify({ adapter: body.adapter, host: $("host").value, port: $("port").value }));
+  try { setStatus(await api("POST", "/api/v1/memory/connect", body)); } catch (e) { $("connerr").textContent = e.message; }
+};
+$("discbtn").onclick = async () => { try { setStatus(await api("POST", "/api/v1/memory/disconnect")); } catch (e) { $("connerr").textContent = e.message; } };
+
+function setStatus(s) {
+  status = s;
+  $("conn").textContent = s.connected ? "接続中" : "未接続";
+  $("conn").className = "pill " + (s.connected ? "ok" : "muted");
+  $("gamename").textContent = s.game ? s.game.name : (s.adapter && s.adapter.info && s.adapter.info.title ? s.adapter.info.title : "");
+  $("wr").textContent = s.write_enabled ? "書き換え: 有効" : "書き換え: 無効";
+  $("wr").className = "pill " + (s.write_enabled ? "err" : "muted");
+  $("connerr").textContent = s.error || "";
+  render();
+}
+
+const STAT_ORDER = [["hp", "HP"], ["atk", "こうげき"], ["def", "ぼうぎょ"], ["spa", "とくこう"], ["spd", "とくぼう"], ["spe", "すばやさ"]];
+
+function esc(s) { return String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+
+function cell(v, target, field) {
+  const can = status && status.write_enabled && status.game && status.game.editable && field in status.game.editable;
+  return can ? `<td class="e" data-t="${target}" data-f="${field}" data-v="${v}">${v}</td>` : `<td>${v}</td>`;
+}
+
+function monCard(m, side) {
+  const t = side + ":" + m.slot;
+  const rows = STAT_ORDER.map(([k, n]) => {
+    const real = k === "hp" ? `${m.stats.hp}/${m.stats.max_hp}` : m.stats[k];
+    const realCell = k === "hp" ? cell(m.stats.hp, t, "hp").replace(/>(\d+)</, `>${real}<`) : cell(real, t, k);
+    return `<tr><th>${n}</th>${realCell}${cell(m.ivs[k], t, "iv_" + k)}${cell(m.evs[k], t, "ev_" + k)}</tr>`;
+  }).join("");
+  const moves = m.moves.map((x, i) => `技${i + 1}: ${x.id} (PP ${x.pp})`).join(" / ") || "なし";
+  return `<div class="card mon">
+    <h3>${esc(m.nickname)} ${m.shiny ? '<span class="shiny">★色違い</span>' : ""}${m.is_egg ? " (タマゴ)" : ""}</h3>
+    <div class="muted">Lv ${m.level} ・ ${m.nature} ・ 種族番号 ${m.species} ・ 特性 ${m.ability_slot + 1}</div>
+    <div class="muted">親 ${esc(m.ot_name)} (ID ${String(m.tid).padStart(5, "0")}) ・ 性格値 ${m.pid}</div>
+    <table><tr><th></th><th style="text-align:right">実数値</th><th style="text-align:right">個体値</th><th style="text-align:right">努力値</th></tr>${rows}</table>
+    <div class="muted" style="margin-top:4px">${moves}</div>
+    <div class="muted">持ち物 ${m.held_item} ・ なつき度 ${m.friendship} ・ 経験値 ${m.exp}</div>
+  </div>`;
+}
+
+function render() {
+  const s = snap;
+  if (!s) return;
+  $("party").innerHTML = s.party.length ? s.party.map((m) => monCard(m, "party")).join("") : '<span class="muted">いません</span>';
+  $("enemy").innerHTML = s.enemy.length ? s.enemy.map((m) => monCard(m, "enemy")).join("") : '<span class="muted">いません</span>';
+  if (s.player) {
+    const p = s.player;
+    $("playerbox").hidden = false;
+    $("player").innerHTML = `${esc(p.name)} (${p.gender}) ・ ID ${String(p.tid).padStart(5, "0")}<br>
+      マップ ${p.map_group}-${p.map_num} ・ 座標 (${p.x}, ${p.y})`;
+  }
+  const a = s.addresses || {};
+  $("addrs").textContent = `手持ち ${a.party || "-"} / 相手 ${a.enemy || "-"} / セーブのポインタ ${a.saveblock_ptrs || "未発見"}`;
+}
+
+document.addEventListener("click", async (ev) => {
+  const td = ev.target.closest("td.e");
+  if (!td) return;
+  const v = prompt(`${status.game.editable[td.dataset.f]} を何にしますか？`, td.dataset.v);
+  if (v === null || v.trim() === "") return;
+  try { await api("POST", "/api/v1/memory/edit", { target: td.dataset.t, field: td.dataset.f, value: Number(v) }); }
+  catch (e) { alert(e.message); }
+});
+
+async function readHex() {
+  $("rerr").textContent = "";
+  try {
+    const addr = $("raddr").value.trim() || "02000000";
+    const j = await api("GET", `/api/v1/memory/read?addr=${encodeURIComponent(addr)}&len=${Number($("rlen").value) || 256}`);
+    const base = parseInt(j.addr, 16);
+    let out = "";
+    for (let i = 0; i < j.hex.length / 2; i += 16) {
+      const bytes = j.hex.slice(i * 2, i * 2 + 32).match(/../g) || [];
+      out += (base + i).toString(16).toUpperCase().padStart(8, "0") + "  " + bytes.join(" ") + "\n";
+    }
+    $("hex").textContent = out;
+  } catch (e) { $("rerr").textContent = e.message; }
+}
+$("rbtn").onclick = readHex;
+setInterval(() => { if ($("rauto").checked) readHex(); }, 500);
+
+function openWs() {
+  if (ws) ws.close();
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  ws = new WebSocket(`${proto}://${location.host}/api/v1/memory/events?token=${encodeURIComponent(token)}`);
+  ws.onmessage = (m) => {
+    const ev = JSON.parse(m.data);
+    if (ev.event === "memory_status") setStatus(ev);
+    if (ev.event === "memory_snapshot") { snap = ev.snapshot; render(); }
+  };
+  ws.onclose = (e) => { if (e.code === 4401) needPair(); else setTimeout(openWs, 2000); };
+}
+
+async function start() {
+  try { setStatus(await api("GET", "/api/v1/memory/status")); } catch (e) { return; }
+  openWs();
+}
+
+try {
+  const c = JSON.parse(store.get("rclan_mem_conn") || "null");
+  if (c) { $("adapter").value = c.adapter; $("adapter").onchange(); $("host").value = c.host || ""; $("port").value = c.port || ""; }
+} catch (e) {}
+if (!token) needPair(); else start();
+</script>
+</body>
+</html>

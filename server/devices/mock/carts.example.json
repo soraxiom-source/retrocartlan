@@ -1,0 +1,7 @@
+{
+  "_comment": "モック装置に挿すカートリッジ。file に公開 Homebrew ROM のパスを書くと Switch で実際に遊べる。synth はヘッダだけの合成 ROM (遊べない)。",
+  "slots": [
+    {"family": "GBA", "title": "RCLAN TEST", "code": "RCLT", "save_type": "sram"},
+    {"family": "GB", "title": "RCLAN GB"}
+  ]
+}

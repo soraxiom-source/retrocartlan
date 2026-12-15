@@ -1,0 +1,3 @@
+# レトロフリーク カートリッジアダプター (f00d:1337) を retrocartlan グループから使えるようにする
+SUBSYSTEM=="usb", ATTRS{idVendor}=="f00d", ATTRS{idProduct}=="1337", MODE="0660", GROUP="retrocartlan"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="f00d", ATTRS{idProduct}=="1337", MODE="0660", GROUP="retrocartlan", SYMLINK+="retrofreak"
